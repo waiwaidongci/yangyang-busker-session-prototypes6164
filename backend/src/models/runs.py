@@ -3,15 +3,15 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 
-SUMMARY = "id, dataset_id, parameters, state, attempts, created_at, finished_at, failure"
+SUMMARY = "id, dataset_id, parameters, state, attempts, input_revision, created_at, finished_at, failure"
 
 
-def enqueue(conn, data, actor, key):
+def enqueue(conn, data, actor, key, input_revision):
     params = Jsonb(data.parameters.model_dump())
     created = conn.execute(
-        f"""INSERT INTO runs(id,dataset_id,parameters,created_by,request_key)
-        VALUES (%s,%s,%s,%s,%s) ON CONFLICT(created_by,request_key) DO NOTHING RETURNING {SUMMARY}""",
-        (uuid4(), data.dataset_id, params, actor, key),
+        f"""INSERT INTO runs(id,dataset_id,parameters,created_by,request_key,input_revision)
+        VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(created_by,request_key) DO NOTHING RETURNING {SUMMARY}""",
+        (uuid4(), data.dataset_id, params, actor, key, input_revision),
     ).fetchone()
     if created:
         return created, True
@@ -62,4 +62,44 @@ def finish(conn, run_id, claim_token, report, failure):
         """UPDATE runs SET state=%s, report=%s, failure=%s, finished_at=now(),
         lease_until=NULL, claim_token=NULL WHERE id=%s AND claim_token=%s AND state='running' RETURNING id""",
         (state, payload, failure, run_id, claim_token),
+    ).fetchone()
+
+
+def supersede(conn, dataset_id, reason):
+    """Invalidate a batch's runs when a withdrawal lands.
+
+    Queued jobs fail immediately so they never compute against a stale input.
+    Previously succeeded runs keep their stored report as evidence, but
+    ``superseded_at`` makes them ineligible for reviews and handoffs. Running
+    jobs keep their lease on purpose: the worker's completion-time revision
+    check discards the late result, and an expired lease plus the start-of-job
+    guard covers workers that never finish.
+    """
+    conn.execute(
+        """UPDATE runs SET state='failed', report=NULL, failure=%s,
+            finished_at=COALESCE(finished_at, now()),
+            superseded_at=COALESCE(superseded_at, now()),
+            lease_until=NULL, claim_token=NULL
+        WHERE dataset_id=%s AND superseded_at IS NULL AND state='queued'""",
+        (reason, dataset_id),
+    )
+    conn.execute(
+        """UPDATE runs SET superseded_at=now()
+        WHERE dataset_id=%s AND superseded_at IS NULL AND state='succeeded'""",
+        (dataset_id,),
+    )
+
+
+def latest_human_approved(conn, dataset_id, max_revision):
+    """Newest run carrying a human 'approve' review at or below a revision.
+
+    Superseded runs stay eligible as the approval baseline: the withdrawal
+    suspends their own handoff, but the reviewer signature they carry is still
+    the evidence a later refit may inherit.
+    """
+    return conn.execute(
+        """SELECT r.* FROM runs r JOIN reviews v ON v.run_id=r.id
+        WHERE r.dataset_id=%s AND r.input_revision<=%s AND v.verdict='approve'
+        ORDER BY r.input_revision DESC, r.created_at DESC, r.id DESC LIMIT 1""",
+        (dataset_id, max_revision),
     ).fetchone()

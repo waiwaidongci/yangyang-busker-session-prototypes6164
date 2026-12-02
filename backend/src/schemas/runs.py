@@ -20,6 +20,7 @@ class RunItem(BaseModel):
     state: RunState
     parameters: Parameters
     attempts: int
+    input_revision: int
     created_at: datetime
     finished_at: datetime | None
     failure: str | None
@@ -27,3 +28,4 @@ class RunItem(BaseModel):
 
 class RunDetail(RunItem):
     report: dict[str, Any] | None
+    superseded_at: datetime | None

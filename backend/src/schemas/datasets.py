@@ -18,8 +18,11 @@ class DatasetItem(BaseModel):
     name: str
     checksum: str
     row_count: int
+    revision: int
+    active_checksum: str | None
     created_at: datetime
 
 
 class DatasetDetail(DatasetItem):
+    withdrawn_card_ids: list[str]
     preview: list[dict[str, Any]]

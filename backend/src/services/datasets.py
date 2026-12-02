@@ -36,7 +36,11 @@ def detail(dataset_id):
         record = datasets.retrieve(conn, dataset_id)
     if record is None:
         raise Problem(404, "dataset_missing", "Observation batch was not found.")
-    return {**record, "preview": record["rows"][:5]}
+    return {
+        **record,
+        "withdrawn_card_ids": record["withdrawn_ids"],
+        "preview": record["rows"][:5],
+    }
 
 
 def list_batches(limit, offset):
